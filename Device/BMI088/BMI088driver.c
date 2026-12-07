@@ -191,7 +191,7 @@ void BMI088_CalibrationStep(const BMI088_Sample *s)
         float g = BMI088_GRAVITY;
         if (!isfinite(a2) || !isfinite(g2) || g2 >= 0.05f * 0.05f ||
             a2 < (0.95f*g)*(0.95f*g) || a2 > (1.05f*g)*(1.05f*g) ||
-            fabsf(s->accel[0]) >= 0.05f*g || fabsf(s->accel[1]) >= 0.05f*g || s->accel[2] <= 0) {
+            fabsf(s->accel[0]) >= 0.1f*g || fabsf(s->accel[1]) >= 0.1f*g || s->accel[2] <= 0) {
             c.consecutive_samples = 0; memset(sums, 0, sizeof(sums));
         } else {
             for (unsigned i = 0; i < 3; ++i) { sums[i] += s->accel[i]; sums[i+3] += s->gyro[i]; }

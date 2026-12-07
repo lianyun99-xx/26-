@@ -1,7 +1,6 @@
 #ifndef BMI088_DRIVER_H
 #define BMI088_DRIVER_H
 #include "BMI088reg.h"
-#include "BMI088Middleware.h"
 #define BMI088_SAMPLE_PERIOD_MS 5U
 #define BMI088_CALIBRATION_SAMPLES 400U
 #define BMI088_CALIBRATION_TIMEOUT_MS 2500U
@@ -16,6 +15,9 @@ typedef struct {
     uint32_t timestamp_ms, sequence;
     BMI088_Status communication_status;
 } BMI088_Sample;
+/* Included after BMI088_Sample: main.h -> Attitude_solution.h -> this header
+ * would otherwise re-enter while BMI088_Sample is still undefined. */
+#include "BMI088Middleware.h"
 typedef struct {
     uint8_t accel_init_error, gyro_init_error, initialized;
     HAL_StatusTypeDef last_spi_status;

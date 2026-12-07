@@ -66,6 +66,9 @@ typedef struct Motor6014_Port {
     volatile Motor6014_Statistics_t stats;
 } Motor6014_Port_t;
 
+/* Initialize USART1/2/3 and UART4/5 after their MX and DMA setup. */
+void Motor_Init(void);
+
 /* Main context with interrupts enabled, once per port/UART, after MX init.
  * Requires RX DMA_CIRCULAR, TX DMA_NORMAL, byte alignment, incrementing memory,
  * fixed peripheral address, correct DMA directions and UART 8N1 TX_RX.

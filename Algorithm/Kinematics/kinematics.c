@@ -1,399 +1,329 @@
-//#include "kinematics.h"
-//
-//#include <math.h>
-//
-//__attribute__((always_inline))
-//static inline float fast_acosf(float x) {
-//    float neg = (x < 0.0f);
-//    x = fabsf(x);
-//    float r = -0.0187293f;
-//    r = r * x + 0.0742610f;
-//    r = r * x - 0.2121144f;
-//    r = r * x + 1.5707288f;
-//    r = r * sqrtf(1.0f - x);
-//    r = r - 2.0f * neg * r;
-//    return neg * 3.14159265358979323846f + r;
-//}
-//// ==========================================================
-//// 【趴地校准初始角度设置】 (请根据你的机器狗实际硬件测量并修改！)
-//// 假设垂直向下为 0 弧度，逆时针/向前为正。
-//// ==========================================================
-//// 例如：如果大腿上电时向前倾斜 45度，就是 45 * PI / 180 = 0.785f 弧度
-//#define CALIB_THETA1 -0.47f
-//// 例如：如果小腿上电时向后折叠 90度，就是 -90 * PI / 180 = -1.570f 弧度
-//#define CALIB_THETA2 2.06f
-////#define CALIB_THETA1 -0.35f
-////#define CALIB_THETA2 1.8f
-//// ==========================================================
-//// 全局零位记忆中枢（正逆解共享）
-//// ==========================================================
-//float global_pos_offset[10] = {0.0f};
-//int global_has_offset[10] = {0};
-//int last_is_calibrated = 0;
-//extern int is_calibrated;
-//
-//// ==========================================================
-//// 正运动学 (Forward Kinematics)
-//// ==========================================================
-//Currentpos ForwardKinematics(MotorController *ctrl, int hip_id, int knee_id) {
-//    MotorData_t *motor_s = &ctrl->datas[hip_id];
-//    MotorData_t *motor_r = &ctrl->datas[knee_id];
-//    Currentpos currentpos = {0.0f, 0.0f};
-//
-//    float L1 = 0.185f;
-//    float L2 = 0.215f;
-//    float theta1 = 0.0f;
-//    float theta2 = 0.0f;
-//
-//    // 校准防呆逻辑（上升沿检测）
-//    if (is_calibrated && !last_is_calibrated) {
-//        for (int i = 0; i < 10; i++) {
-//            global_has_offset[i] = 0;
-//        }
-//    }
-//    last_is_calibrated = is_calibrated;
-//
-//    // 抓取并锁定初始零位
-//    if (is_calibrated) {
-//        if (fabsf(motor_s->Pos) > 0.001f || fabsf(motor_r->Pos) > 0.001f) {
-//            if (global_has_offset[hip_id] == 0) {
-//                global_pos_offset[hip_id] = motor_s->Pos;
-//                global_has_offset[hip_id] = 1;
-//            }
-//            if (global_has_offset[knee_id] == 0) {
-//                global_pos_offset[knee_id] = motor_r->Pos;
-//                global_has_offset[knee_id] = 1;
-//            }
-//        } else {
-//            return currentpos;
-//        }
-//    }
-//
-//    // 没抓到零位偏置前，不解算，返回0
-//    if (!global_has_offset[hip_id] || !global_has_offset[knee_id]) {
-//        return currentpos;
-//    }
-//
-//    float offset_s = global_pos_offset[hip_id];
-//    float offset_r = global_pos_offset[knee_id];
-//
-//    float delta_t1 = 0.0f;
-//    float delta_t2 = 0.0f;
-//
-//    // --- 1. 计算电机相对于“初始趴地姿态”转动的角度变化量 ---
-//    if (hip_id == 1 || hip_id == 6) {
-//        delta_t1 = (motor_s->Pos - offset_s) / 6.33f;
-//        delta_t2 = (offset_r - motor_r->Pos) / 6.33f;
-//    }
-//    else if (hip_id == 7 || hip_id == 3) {
-//        delta_t1 = (offset_s - motor_s->Pos) / 6.33f;
-//        delta_t2 = (motor_r->Pos - offset_r) / 6.33f;
-//    }
-//
-//    // --- 2. 真实绝对角度 = 角度变化量 + 初始趴地的固定物理角度 ---
-//    theta1 = delta_t1 + CALIB_THETA1;
-//    theta2 = delta_t2 + CALIB_THETA2;
-//
-//    // --- 3. 标准正运动学解算XY坐标 ---
-//    currentpos.X = L1 * sinf(theta1) + L2 * sinf(theta2 + theta1 + 0.215f * (float)M_PI);
-//    currentpos.Y = L1 * cosf(theta1) + L2 * cosf(theta2 + theta1 + 0.215f * (float)M_PI);
-//
-//    return currentpos;
-//}
-//
-//// ==========================================================
-//// 逆运动学 (Inverse Kinematics)
-//// ==========================================================
-//LegAngles InverseKinematics(float X, float Y, MotorController* ctrl, int hip_id, int knee_id, float kp, float kd) {
-//    LegAngles angles = {0.0f, 0.0f};
-//
-//    // 安全防护：没有零位记忆就不乱发指令
-//    if (!global_has_offset[hip_id] || !global_has_offset[knee_id]) {
-//        return angles;
-//    }
-//
-//    float L1 = 0.185f;
-//    float L2 = 0.215f;
-//    float L3 = sqrtf(X*X + Y*Y);
-//
-//    // 结构限制防护 (防 NaN)
-//    if (L3 > L1 + L2) L3 = L1 + L2 - 0.001f;
-//    if (L3 < fabsf(L1 - L2)) L3 = fabsf(L1 - L2) + 0.001f;
-//
-//    // 余弦定理计算
-//    float cos_val1 = (L3*L3 - L1*L1 - L2*L2) / (2.0f * L1 * L2);
-//    if (cos_val1 > 1.0f) cos_val1 = 1.0f;
-//    if (cos_val1 < -1.0f) cos_val1 = -1.0f;
-//    float theta2_ext = acosf(cos_val1);
-//
-//    float cos_val2 = (L3*L3 + L1*L1 - L2*L2) / (2.0f * L1 * L3);
-//    if (cos_val2 > 1.0f) cos_val2 = 1.0f;
-//    if (cos_val2 < -1.0f) cos_val2 = -1.0f;
-//    float theta4 = acosf(cos_val2);
-//
-//    // 【坐标系归一】：计算出目标坐标对应的绝对理想物理角度
-//    float t1_target = atan2f(X, Y) - theta4;
-//    float t2_target = theta2_ext - 0.215f * (float)M_PI;
-//
-//    float offset_s = global_pos_offset[hip_id];
-//    float offset_r = global_pos_offset[knee_id];
-//
-//    float pos_s = 0.0f;
-//    float pos_r = 0.0f;
-//
-////     --- 1. 计算要让电机跑的相对量 (目标绝对角度 - 初始趴地物理角度) ---
-//    float delta_t1_target = t1_target - CALIB_THETA1;
-//    float delta_t2_target = t2_target - CALIB_THETA2;
-//
-//    // --- 2. 将角度差值严格按正解公式反推回电机位置 ---
-//    if (hip_id == 1 || hip_id == 6) {
-//        pos_s = delta_t1_target * 6.33f + offset_s;
-//        pos_r = offset_r - delta_t2_target * 6.33f;
-//    }
-//    else if (hip_id == 7 || hip_id == 3) {
-//        pos_s = offset_s - delta_t1_target * 6.33f;
-//        pos_r = delta_t2_target * 6.33f + offset_r;
-//    }
-//
-//    angles.theta1 = pos_s;
-//    angles.theta2 = pos_r;
-//
-//    return angles;
-//}
-//
-//LegState_t Calculate_Leg_State(MotorController *ctrl, int hip_id, int knee_id) {
-//    LegState_t state = {0};
-//    MotorData_t *motor_s = &ctrl->datas[hip_id];
-//    MotorData_t *motor_r = &ctrl->datas[knee_id];
-//
-//    // 1. 定义连杆长度 (单位：米)
-//    float L1 = 0.185f;
-//    float L2 = 0.215f;
-//
-//    // 防呆保护：如果没有校准零点，直接返回 0
-//    if (!global_has_offset[hip_id] || !global_has_offset[knee_id]) return state;
-//
-//    float offset_s = global_pos_offset[hip_id];
-//    float offset_r = global_pos_offset[knee_id];
-//
-//    float theta1 = 0.0f, theta2 = 0.0f;
-//    float omega1 = 0.0f, omega2 = 0.0f;
-//
-//    // 2. 解算真实物理角度和角速度 (单位: rad 和 rad/s)，与 ForwardKinematics 保持一致
-//    if (hip_id == 1 || hip_id == 6) {
-//        theta1 = (motor_s->Pos - offset_s) / 6.33f + CALIB_THETA1;
-//        theta2 = (offset_r - motor_r->Pos) / 6.33f + CALIB_THETA2;
-//        omega1 =  motor_s->true_W;
-//        omega2 = -motor_r->true_W;
-//    } else if (hip_id == 7 || hip_id == 3) {
-//        theta1 = (offset_s - motor_s->Pos) / 6.33f + CALIB_THETA1;
-//        theta2 = (motor_r->Pos - offset_r) / 6.33f + CALIB_THETA2;
-//        omega1 = -motor_s->true_W;
-//        omega2 =  motor_r->true_W;
-//    }
-//
-//    // 3. 正运动学计算末端坐标 X, Y (单位：m)
-//    float alpha = theta2 + theta1 + 0.215f * (float)M_PI;
-//    state.pos_vel.X = L1 * sinf(theta1) + L2 * sinf(alpha);
-//    state.pos_vel.Y = L1 * cosf(theta1) + L2 * cosf(alpha);
-//
-//    // 4. 计算雅可比矩阵
-//    state.jacobian.J11 = state.pos_vel.Y;
-//    state.jacobian.J12 = L2 * cosf(alpha);
-//    state.jacobian.J21 = -state.pos_vel.X;
-//    state.jacobian.J22 = -L2 * sinf(alpha);
-//
-//    // 5. 核心：雅可比乘角速度，得到末端真实线速度 (Vx, Vy)
-//    state.pos_vel.Vx = state.jacobian.J11 * omega1 + state.jacobian.J12 * omega2;
-//    state.pos_vel.Vy = state.jacobian.J21 * omega1 + state.jacobian.J22 * omega2;
-//
-//    return state;
-//}
-//
-//
-//
-//
-//
-//
-////悬空状态启动
-////#include "kinematics.h"
-////#include <math.h>
-////__attribute__((always_inline))
-////static inline float fast_acosf(float x) {
-////    float neg = (x < 0.0f);
-////    x = fabsf(x);
-////    float r = -0.0187293f;
-////    r = r * x + 0.0742610f;
-////    r = r * x - 0.2121144f;
-////    r = r * x + 1.5707288f;
-////    r = r * sqrtf(1.0f - x);
-////    r = r - 2.0f * neg * r;
-////    return neg * 3.14159265358979323846f + r;
-////}
-//////#define PI 3.141f
-////float global_pos_offset[10] = {0.0f};
-////int global_has_offset[10] = {0};
-////int last_is_calibrated = 0;
-////extern int is_calibrated;
-////Currentpos ForwardKinematics(MotorController *ctrl, int hip_id, int knee_id) {
-////    MotorData_t *motor_s = &ctrl->datas[hip_id];
-////    MotorData_t *motor_r = &ctrl->datas[knee_id];
-////    Currentpos currentpos = {0.0f, 0.0f};
-////
-////    float L1 = 0.1850f;
-////    float L2 = 0.2150f;
-////    float theta1 = 0.0f;
-////    float theta2 = 0.0f;
-////
-////    // 校准防呆逻辑（上升沿检测）
-////    if (is_calibrated && !last_is_calibrated) {
-////        for (int i = 0; i < 10; i++) {
-////            global_has_offset[i] = 0;
-////        }
-////    }
-////    last_is_calibrated = is_calibrated;
-////
-////    if (is_calibrated) {
-////        if (fabsf(motor_s->Pos) > 0.001f || fabsf(motor_r->Pos) > 0.001f) {
-////            if (global_has_offset[hip_id] == 0) {
-////                global_pos_offset[hip_id] = motor_s->Pos;
-////                global_has_offset[hip_id] = 1;
-////            }
-////            if (global_has_offset[knee_id] == 0) {
-////                global_pos_offset[knee_id] = motor_r->Pos;
-////                global_has_offset[knee_id] = 1;
-////            }
-////        } else {
-////            return currentpos;
-////        }
-////    }
-////
-////    if (!global_has_offset[hip_id] || !global_has_offset[knee_id]) {
-////        return currentpos;
-////    }
-////
-////    float offset_s = global_pos_offset[hip_id];
-////    float offset_r = global_pos_offset[knee_id];
-////
-////    // --- 已验证的正确正解公式 ---
-////    if (hip_id == 1) {
-////        theta1 = (motor_s->Pos - offset_s) / 6.33f ;
-////        theta2 = (offset_r - motor_r->Pos) / 6.33f ;
-////    }
-////    else if (hip_id == 6) {
-////        theta1 = (motor_s->Pos - offset_s) / 6.33f;
-////        theta2 = (offset_r - motor_r->Pos) / 6.33f;
-////    }
-////    else if (hip_id == 7) {
-////        theta1 = (offset_s - motor_s->Pos) / 6.33f;
-////        theta2 = (motor_r->Pos - offset_r) / 6.33f;
-////    }
-////    else if (hip_id ==3) {
-////        theta1 = (offset_s - motor_s->Pos) / 6.33f;
-////        theta2 = (motor_r->Pos - offset_r) / 6.33f;
-////    }
-////
-////    currentpos.X = L1 * sinf(theta1) + L2 * sinf(theta2 + theta1 + 0.215f * (float)M_PI);
-////    currentpos.Y = L1 * cosf(theta1) + L2 * cosf(theta2 + theta1 + 0.215f * (float)M_PI);
-////
-////    return currentpos;
-////}
-////LegAngles InverseKinematics(float X, float Y, MotorController* ctrl, int hip_id, int knee_id, float kp, float kd) {
-////    LegAngles angles = {0.0f, 0.0f};
-////
-////    // 1. 安全防护：没有零位记忆就不乱发指令
-////    if (!global_has_offset[hip_id] || !global_has_offset[knee_id]) {
-////        return angles;
-////    }
-////
-////    float L1 = 0.185f;
-////    float L2 = 0.215f;
-////    float L3 = sqrtf(X*X + Y*Y);
-////
-////    // 2. 结构限制防护 (防 NaN)
-////    if (L3 > L1 + L2) L3 = L1 + L2 - 0.001f;
-////    if (L3 < fabsf(L1 - L2)) L3 = fabsf(L1 - L2) + 0.001f;
-////
-////    // 3. 余弦定理计算
-////    float cos_val1 = (L3*L3 - L1*L1 - L2*L2) / (2.0f * L1 * L2);
-////    if (cos_val1 > 1.0f) cos_val1 = 1.0f;
-////    if (cos_val1 < -1.0f) cos_val1 = -1.0f;
-////    float theta2_ext = acosf(cos_val1);
-////
-////    float cos_val2 = (L3*L3 + L1*L1 - L2*L2) / (2.0f * L1 * L3);
-////    if (cos_val2 > 1.0f) cos_val2 = 1.0f;
-////    if (cos_val2 < -1.0f) cos_val2 = -1.0f;
-////    float theta4 = acosf(cos_val2);
-////
-////    // 4. 【坐标系归一】：无视象限，直接求出目标绝对角度
-////    float t1_target = atan2f(X, Y) - theta4;
-////    float t2_target = theta2_ext - 0.215f * (float)M_PI;
-////
-////    // 获取当前腿共享的零位校准值
-////    float offset_s = global_pos_offset[hip_id];
-////    float offset_r = global_pos_offset[knee_id];
-////
-////    float pos_s = 0.0f;
-////    float pos_r = 0.0f;
-////
-////    // 5. 【完全对称逆向映射】：根据你最新的纯净正解反推
-////    if (hip_id == 1 || hip_id == 6) {
-////        pos_s = t1_target * 6.33f + offset_s;
-////        pos_r = offset_r - t2_target * 6.33f;
-////    }
-////    else if (hip_id == 7 || hip_id == 3) {
-////        pos_s = offset_s - t1_target * 6.33f;
-////        pos_r = t2_target * 6.33f + offset_r;
-////    }
-////
-////    angles.theta1 = pos_s;
-////    angles.theta2 = pos_r;
-////
-////
-////    return angles;
-////}
-////LegState_t Calculate_Leg_State(MotorController *ctrl, int hip_id, int knee_id) {
-////    LegState_t state = {0};
-////    MotorData_t *motor_s = &ctrl->datas[hip_id];
-////    MotorData_t *motor_r = &ctrl->datas[knee_id];
-////
-////    // 1. 定义连杆长度 (单位：米)
-////    float L1 = 0.185f;
-////    float L2 = 0.215f;
-////
-////    // 防呆保护：如果没有校准零点，直接返回 0
-////    if (!global_has_offset[hip_id] || !global_has_offset[knee_id]) return state;
-////
-////    float offset_s = global_pos_offset[hip_id];
-////    float offset_r = global_pos_offset[knee_id];
-////
-////    float theta1 = 0.0f, theta2 = 0.0f;
-////    float omega1 = 0.0f, omega2 = 0.0f;
-////    if (hip_id == 1 || hip_id == 6) {
-////        theta1 = (motor_s->Pos - offset_s) / 6.33f;
-////        theta2 = (offset_r - motor_r->Pos) / 6.33f;
-////        omega1 =  motor_s->true_W;   // 获取真实角速度
-////        omega2 = -motor_r->true_W;   // 注意安装镜像导致的符号反转
-////    } else if (hip_id == 7 || hip_id == 3) {
-////        theta1 = (offset_s - motor_s->Pos) / 6.33f;
-////        theta2 = (motor_r->Pos - offset_r) / 6.33f;
-////        omega1 = -motor_s->true_W;
-////        omega2 =  motor_r->true_W;
-////    }
-////
-////    float alpha = theta2 + theta1 + 0.215f * (float)M_PI;
-////    state.pos_vel.X = L1 * sinf(theta1) + L2 * sinf(alpha);
-////    state.pos_vel.Y = L1 * cosf(theta1) + L2 * cosf(alpha);
-////
-////    // 4. 计算雅可比矩阵
-////    state.jacobian.J11 = state.pos_vel.Y;
-////    state.jacobian.J12 = L2 * cosf(alpha);
-////    state.jacobian.J21 = -state.pos_vel.X;
-////    state.jacobian.J22 = -L2 * sinf(alpha);
-////
-////    // 5. 核心：雅可比乘角速度，得到末端真实线速度！(Vx, Vy)
-////    state.pos_vel.Vx = state.jacobian.J11 * omega1 + state.jacobian.J12 * omega2;
-////    state.pos_vel.Vy = state.jacobian.J21 * omega1 + state.jacobian.J22 * omega2;
-////
-////    return state;
-////}
+#include "kinematics.h"
+
+#include <math.h>
+#include <stddef.h>
+#include <float.h>
+#include <string.h>
+
+static const float hip_angle_offset = 0.45f;
+static const float calf_link_angle_offset = 0.14f * (float)M_PI;
+static LegZero_t leg_zeros[MOTOR6014_SLOT_COUNT];
+
+static bool IsFiniteJointPositions(JointPositions_t positions)
+{
+    return isfinite(positions.thigh) && isfinite(positions.calf)
+        && isfinite(positions.hip);
+}
+
+static bool IsFinitePositionValue(Position position)
+{
+    return isfinite(position.x) && isfinite(position.y)
+        && isfinite(position.z);
+}
+
+static bool ReadRotorState(
+    uint8_t thigh_id, uint8_t calf_id, uint8_t hip_id,
+    const Motor6014_State_t *motors,
+    JointPositions_t *current, JointPositions_t *zero,
+    JointPositions_t *velocity)
+{
+    if (motors == NULL || current == NULL || zero == NULL
+        || thigh_id < MOTOR6014_ID_MIN || thigh_id > MOTOR6014_ID_MAX
+        || calf_id < MOTOR6014_ID_MIN || calf_id > MOTOR6014_ID_MAX
+        || hip_id < MOTOR6014_ID_MIN || hip_id > MOTOR6014_ID_MAX
+        || thigh_id == calf_id || thigh_id == hip_id || calf_id == hip_id) {
+        return false;
+    }
+
+    const volatile Motor6014_Data_t *thigh = &motors->data[thigh_id];
+    const volatile Motor6014_Data_t *calf = &motors->data[calf_id];
+    const volatile Motor6014_Data_t *hip = &motors->data[hip_id];
+    LegZero_t *leg_zero = &leg_zeros[hip_id];
+    uint32_t mask = __get_PRIMASK();
+    __disable_irq();
+    __DMB();
+
+    JointPositions_t rotor = {thigh->position, calf->position, hip->position};
+    bool valid = thigh->valid && calf->valid && hip->valid
+        && IsFiniteJointPositions(rotor);
+    if (valid && velocity != NULL) {
+        JointPositions_t rotor_velocity = {
+            thigh->velocity, calf->velocity, hip->velocity
+        };
+        valid = IsFiniteJointPositions(rotor_velocity);
+        if (valid) {
+            *velocity = rotor_velocity;
+        }
+    }
+    if (valid) {
+        if (leg_zero->motors != motors || leg_zero->thigh_id != thigh_id
+            || leg_zero->calf_id != calf_id) {
+            *leg_zero = (LegZero_t){
+                .motors = motors,
+                .thigh_id = thigh_id,
+                .calf_id = calf_id,
+                .rotor_zero = rotor
+            };
+        }
+        *current = rotor;
+        *zero = leg_zero->rotor_zero;
+    }
+
+    __DMB();
+    __set_PRIMASK(mask);
+    return valid;
+}
+
+static bool ReadRotorPositions(
+    uint8_t thigh_id, uint8_t calf_id, uint8_t hip_id,
+    const Motor6014_State_t *motors,
+    JointPositions_t *current, JointPositions_t *zero)
+{
+    return ReadRotorState(thigh_id, calf_id, hip_id, motors,
+                          current, zero, NULL);
+}
+
+static JointPositions_t RotorToModelAngles(
+    JointPositions_t rotor, JointPositions_t zero)
+{
+    return (JointPositions_t){
+        .thigh = (rotor.thigh - zero.thigh) / MOTOR6014_GEAR_RATIO,
+        .calf = (zero.calf - rotor.calf) / (2.0f * MOTOR6014_GEAR_RATIO),
+        .hip = (rotor.hip - zero.hip) / MOTOR6014_GEAR_RATIO - hip_angle_offset
+    };
+}
+
+static Position EvaluateFoot(JointPositions_t angles, float jacobian[3][3])
+{
+    float lower_leg_angle = angles.thigh + angles.calf + calf_link_angle_offset;
+    float calf_y = calf_length * sinf(lower_leg_angle);
+    float calf_z = calf_length * cosf(lower_leg_angle);
+    float sagittal_y = thigh_length * sinf(angles.thigh) + calf_y;
+    float sagittal_z = thigh_length * cosf(angles.thigh) + calf_z;
+    float hip_sin = sinf(angles.hip);
+    float hip_cos = cosf(angles.hip);
+
+    Position foot = {
+        .x = hip_offset * hip_cos + sagittal_z * hip_sin,
+        .y = sagittal_y,
+        .z = sagittal_z * hip_cos - hip_offset * hip_sin
+    };
+
+    if (jacobian != NULL) {
+        float joint_per_rotor = 1.0f / MOTOR6014_GEAR_RATIO;
+        float calf_per_rotor = -0.5f * joint_per_rotor;
+
+        jacobian[0][0] = -sagittal_y * hip_sin * joint_per_rotor;
+        jacobian[0][1] = -calf_y * hip_sin * calf_per_rotor;
+        jacobian[0][2] = foot.z * joint_per_rotor;
+        jacobian[1][0] = sagittal_z * joint_per_rotor;
+        jacobian[1][1] = calf_z * calf_per_rotor;
+        jacobian[1][2] = 0.0f;
+        jacobian[2][0] = -sagittal_y * hip_cos * joint_per_rotor;
+        jacobian[2][1] = -calf_y * hip_cos * calf_per_rotor;
+        jacobian[2][2] = -foot.x * joint_per_rotor;
+    }
+    return foot;
+}
+
+Position Kinematics_Forward(
+    uint8_t thigh_id, uint8_t calf_id, uint8_t hip_id,
+    const Motor6014_State_t *motors)
+{
+    JointPositions_t rotor;
+    JointPositions_t zero;
+    if (!ReadRotorPositions(thigh_id, calf_id, hip_id, motors, &rotor, &zero)) {
+        return (Position){NAN, NAN, NAN};
+    }
+
+    return EvaluateFoot(RotorToModelAngles(rotor, zero), NULL);
+}
+
+bool Kinematics_CurrentState(
+    uint8_t thigh_id, uint8_t calf_id, uint8_t hip_id,
+    const Motor6014_State_t *motors,
+    Position *position,
+    Position *foot_velocity,
+    float jacobian[3][3])
+{
+    JointPositions_t rotor;
+    JointPositions_t zero;
+    JointPositions_t rotor_velocity;
+    JointPositions_t angles;
+    Position measured_position;
+    float measured_jacobian[3][3];
+    Position measured_velocity;
+
+    if (position == NULL || jacobian == NULL
+        || !ReadRotorState(thigh_id, calf_id, hip_id, motors,
+                           &rotor, &zero,
+                           foot_velocity != NULL ? &rotor_velocity : NULL)) {
+        return false;
+    }
+
+    angles = RotorToModelAngles(rotor, zero);
+    if (!IsFiniteJointPositions(angles)) {
+        return false;
+    }
+    measured_position = EvaluateFoot(angles, measured_jacobian);
+    if (!IsFinitePositionValue(measured_position)) {
+        return false;
+    }
+
+    if (foot_velocity != NULL) {
+        measured_velocity.x = measured_jacobian[0][0] * rotor_velocity.thigh
+            + measured_jacobian[0][1] * rotor_velocity.calf
+            + measured_jacobian[0][2] * rotor_velocity.hip;
+        measured_velocity.y = measured_jacobian[1][0] * rotor_velocity.thigh
+            + measured_jacobian[1][1] * rotor_velocity.calf
+            + measured_jacobian[1][2] * rotor_velocity.hip;
+        measured_velocity.z = measured_jacobian[2][0] * rotor_velocity.thigh
+            + measured_jacobian[2][1] * rotor_velocity.calf
+            + measured_jacobian[2][2] * rotor_velocity.hip;
+        if (!IsFinitePositionValue(measured_velocity)) {
+            return false;
+        }
+        *foot_velocity = measured_velocity;
+    }
+
+    *position = measured_position;
+    memcpy(jacobian, measured_jacobian, sizeof(measured_jacobian));
+    return true;
+}
+
+static float UnwrapNear(float angle, float reference)
+{
+    const float full_turn = 6.28318530717958647692f;
+    return reference + remainderf(angle - reference, full_turn);
+}
+
+static JointPositions_t InvalidJointPositions(void)
+{
+    return (JointPositions_t){NAN, NAN, NAN};
+}
+
+JointPositions_t Kinematics_Inverse(
+    Position target, uint8_t thigh_id, uint8_t calf_id, uint8_t hip_id,
+    const Motor6014_State_t *motors)
+{
+    JointPositions_t rotor;
+    JointPositions_t zero;
+    if (!isfinite(target.x) || !isfinite(target.y) || !isfinite(target.z)
+        || !ReadRotorPositions(thigh_id, calf_id, hip_id, motors, &rotor, &zero)) {
+        return InvalidJointPositions();
+    }
+
+    JointPositions_t current = RotorToModelAngles(rotor, zero);
+
+    float hip_radius_squared = target.x * target.x + target.z * target.z;
+    float hip_offset_squared = hip_offset * hip_offset;
+    float hip_radius_tolerance = 32.0f * FLT_EPSILON * hip_radius_squared;
+    float hip_height_squared = hip_radius_squared - hip_offset_squared;
+    if (hip_height_squared < -hip_radius_tolerance) {
+        return InvalidJointPositions();
+    }
+    if (hip_height_squared < 0.0f) {
+        hip_height_squared = 0.0f;
+    }
+
+    float hip_height = sqrtf(hip_height_squared);
+    float link_min = fabsf(thigh_length - calf_length);
+    float link_max = thigh_length + calf_length;
+    float hip_direction = atan2f(target.x, target.z);
+    float best_cost = INFINITY;
+    JointPositions_t best_angles = InvalidJointPositions();
+
+    for (int hip_branch = -1; hip_branch <= 1; hip_branch += 2) {
+        float sagittal_z = (float)hip_branch * hip_height;
+        float hip_angle = hip_direction - atan2f(hip_offset, sagittal_z);
+        hip_angle = UnwrapNear(hip_angle, current.hip);
+
+        float link_radius_squared = target.y * target.y + sagittal_z * sagittal_z;
+        float link_radius = sqrtf(link_radius_squared);
+        float reach_tolerance = 32.0f * FLT_EPSILON * fmaxf(link_max, link_radius);
+        if (link_radius < link_min - reach_tolerance
+            || link_radius > link_max + reach_tolerance) {
+            continue;
+        }
+
+        float knee_cosine = (link_radius_squared
+            - thigh_length * thigh_length - calf_length * calf_length)
+            / (2.0f * thigh_length * calf_length);
+        knee_cosine = fminf(1.0f, fmaxf(-1.0f, knee_cosine));
+        float knee_magnitude = acosf(knee_cosine);
+
+        for (int knee_branch = -1; knee_branch <= 1; knee_branch += 2) {
+            float calf_link_angle = (float)knee_branch * knee_magnitude;
+            float thigh_angle = atan2f(target.y, sagittal_z)
+                - atan2f(calf_length * sinf(calf_link_angle),
+                    thigh_length + calf_length * cosf(calf_link_angle));
+            float calf_angle = calf_link_angle - calf_link_angle_offset;
+
+            thigh_angle = UnwrapNear(thigh_angle, current.thigh);
+            calf_angle = UnwrapNear(calf_angle, current.calf);
+            float thigh_error = thigh_angle - current.thigh;
+            float calf_error = calf_angle - current.calf;
+            float hip_error = hip_angle - current.hip;
+            float cost = thigh_error * thigh_error + calf_error * calf_error
+                + hip_error * hip_error;
+
+            if (cost < best_cost) {
+                best_cost = cost;
+                best_angles = (JointPositions_t){thigh_angle, calf_angle, hip_angle};
+            }
+        }
+    }
+
+    if (!isfinite(best_cost)) {
+        return InvalidJointPositions();
+    }
+
+    return (JointPositions_t){
+        zero.thigh + best_angles.thigh * MOTOR6014_GEAR_RATIO,
+        zero.calf - best_angles.calf * MOTOR6014_GEAR_RATIO * 2.0f,
+        zero.hip + (best_angles.hip + hip_angle_offset)
+            * MOTOR6014_GEAR_RATIO
+    };
+}
+
+bool Kinematics_JacobianFromRotorTarget(
+    JointPositions_t target_rotor,
+    uint8_t thigh_id, uint8_t calf_id, uint8_t hip_id,
+    const Motor6014_State_t *motors,
+    float jacobian[3][3])
+{
+    JointPositions_t current_rotor;
+    JointPositions_t zero;
+    float candidate[3][3];
+    JointPositions_t target_angles;
+
+    if (jacobian == NULL || !IsFiniteJointPositions(target_rotor)) {
+        return false;
+    }
+
+    if (!ReadRotorPositions(thigh_id, calf_id, hip_id, motors,
+                            &current_rotor, &zero)) {
+        return false;
+    }
+
+    target_angles = RotorToModelAngles(target_rotor, zero);
+    if (!IsFiniteJointPositions(target_angles)) {
+        return false;
+    }
+    (void)EvaluateFoot(target_angles, candidate);
+
+    for (size_t row = 0U; row < 3U; ++row) {
+        for (size_t column = 0U; column < 3U; ++column) {
+            if (!isfinite(candidate[row][column])) {
+                return false;
+            }
+        }
+    }
+
+    for (size_t row = 0U; row < 3U; ++row) {
+        for (size_t column = 0U; column < 3U; ++column) {
+            jacobian[row][column] = candidate[row][column];
+        }
+    }
+    return true;
+}

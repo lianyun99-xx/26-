@@ -27,11 +27,7 @@
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
-#include "motor6014.h"
-#include"3508_driver.h"
-#include"AS01.h"
-#include"BMI088driver.h"
-#include "Attitude_solution.h"
+
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
@@ -52,7 +48,7 @@
 /* Private variables ---------------------------------------------------------*/
 
 /* USER CODE BEGIN PV */
-static Motor6014_Port_t motor6014_port[6];
+
 /* USER CODE END PV */
 
 /* Private function prototypes -----------------------------------------------*/
@@ -117,13 +113,13 @@ int main(void)
   FDCAN2_Filter_Init();
   BMI088_init(); //g_Attitude角度保存地址
   Attitude_Init();
-  if (Motor6014_PortInit(&motor6014_port[3], &huart3,
-                        MOTOR6014_DEFAULT_TIMEOUT_MS) != MOTOR6014_OK)
-  {
-    Error_Handler();
-  }
+  Motor_Init();
 	if (NRF24L01_Check_SPI() == 0) {
 		NRF24L01_Init();
+	}
+	if (!BMI088_RequestCalibration())//校准函数，在遥控器上面设置校准按钮来自主完成校准
+	{
+	    Error_Handler();   // 请求未被接受
 	}
   /* USER CODE END 2 */
 

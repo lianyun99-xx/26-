@@ -30,11 +30,15 @@
 #include "3508_driver.h"
 #include "Attitude_solution.h"
 #include "fdcan.h"
+#include "kinematics.h"
+#include "gait.h"
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
 /* USER CODE BEGIN PTD */
-
+Position pos;
+Position pos1={0.0,0.07,0.35};
+JointPositions_t joint;
 /* USER CODE END PTD */
 
 /* Private define ------------------------------------------------------------*/
@@ -54,15 +58,15 @@
 osThreadId_t Motor6014TaskHandle;
 const osThreadAttr_t Motor6014Task_attributes = {
   .name = "Motor6014Task",
-  .stack_size = 128 * 4,
-  .priority = (osPriority_t) osPriorityHigh2,
+  .stack_size = 384 * 4,
+  .priority = (osPriority_t) osPriorityHigh,
 };
 /* Definitions for BMI088 */
 osThreadId_t BMI088Handle;
 const osThreadAttr_t BMI088_attributes = {
   .name = "BMI088",
   .stack_size = 256 * 4,
-  .priority = (osPriority_t) osPriorityHigh,
+  .priority = (osPriority_t) osPriorityHigh1,
 };
 /* Definitions for AttitudeControl */
 osThreadId_t AttitudeControlHandle;
@@ -153,15 +157,21 @@ void MX_FREERTOS_Init(void) {
 void StartMotor6014Task(void *argument)
 {
   /* USER CODE BEGIN StartMotor6014Task */
-  /* Infinite loop */
+  Gait_Config_t gait_config;
+  TickType_t wake = xTaskGetTickCount();
+
+  Gait_GetDefaultConfig(&gait_config);
+  gait_config.center_position = pos1;
+  if (!Gait_Start(&gait_config)) {
+    Error_Handler();
+  }
+
   for(;;)
   {
-	  Motor6014_SetCommand(&huart3, 1, MOTOR6014_MODE_FOC,0.0f, 0.0f, 0.0f, 0.0f, 0.0f, false);
-	  Motor6014_SendCommand(&huart3, 1);
-	  Motor6014_SetCommand(&huart3, 2, MOTOR6014_MODE_FOC,0.0f, 0.0f, 0.0f, 0.0f, 0.0f, false);
-	  Motor6014_SendCommand(&huart3, 2);
-	  Motor6014_SetCommand(&huart3, 3, MOTOR6014_MODE_FOC,0.0f, 0.0f, 0.0f, 0.0f, 0.0f, false);
-	  Motor6014_SendCommand(&huart3, 3);
+	  pos = Kinematics_Forward(1, 2, 3, &motor6014);
+	  (void)Gait_TaskStep(&motor6014, HAL_GetTick());
+    vTaskDelayUntil(&wake, pdMS_TO_TICKS(2));
+    osDelay(1);
   }
   /* USER CODE END StartMotor6014Task */
 }
@@ -199,8 +209,7 @@ void StartAttitudeControlTask(void *argument)
   for(;;)
   {
     (void)osThreadFlagsWait(1U, osFlagsWaitAny, pdMS_TO_TICKS(5));
-    /* Attitude is already updated by BMI088Read. Application control can read
-     * an Attitude_GetSnapshot here; do not access SPI or update it twice. */
+
   }
   /* USER CODE END StartAttitudeControlTask */
 }
@@ -216,15 +225,9 @@ void StartMotor3508Task(void *argument)
 {
   /* USER CODE BEGIN StartMotor3508Task */
   TickType_t wake = xTaskGetTickCount();
-  TickType_t previous = wake;
   for(;;)
   {
-    TickType_t now = xTaskGetTickCount();
-    float dt = now == previous ? D3508_DEFAULT_DT : (float)(now - previous) / configTICK_RATE_HZ;
-    previous = now;
-    D3508_Maintain();
-    D3508_ApplicationControl(dt); /* Call Motor3508_SetCommand for each motor. */
-    Motor3508_SendCommand(&hfdcan1); /* One 0x200 group per bus after all Sets. */
+    Motor3508_SendCommand(&hfdcan1); //1 2电机
     Motor3508_SendCommand(&hfdcan2);
     vTaskDelayUntil(&wake, pdMS_TO_TICKS(5));
   }
@@ -233,10 +236,7 @@ void StartMotor3508Task(void *argument)
 
 /* Private application code --------------------------------------------------*/
 /* USER CODE BEGIN Application */
-/* Override to call Motor3508_SetCommand(handle, C620_ID, ticks, rpm, wheel_nm,
- * kp, kd). It computes current immediately; the task then sends each bus once.
- * Startup auto-enable is armed by D3508_Init; no Set means zero current. */
-__weak void D3508_ApplicationControl(float dt) { (void)dt; }
+
 
 /* USER CODE END Application */
 

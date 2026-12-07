@@ -31,7 +31,12 @@ extern "C" {
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
-
+#include "motor6014.h"
+#include"3508_driver.h"
+#include"AS01.h"
+#include"BMI088driver.h"
+#include "Attitude_solution.h"
+#include "kinematics.h"
 /* USER CODE END Includes */
 
 /* Exported types ------------------------------------------------------------*/

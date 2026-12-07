@@ -1,10 +1,36 @@
 #include "motor6014.h"
+#include "usart.h"
 
 #include <limits.h>
 #include <string.h>
 
 Motor6014_State_t motor6014;
 static Motor6014_Port_t *ports;
+static Motor6014_Port_t motor6014_port[6];
+
+void Motor_Init(void)
+{
+    if (Motor6014_PortInit(&motor6014_port[1], &huart1,
+                          MOTOR6014_DEFAULT_TIMEOUT_MS) != MOTOR6014_OK) {
+        Error_Handler();
+    }
+    if (Motor6014_PortInit(&motor6014_port[2], &huart2,
+                          MOTOR6014_DEFAULT_TIMEOUT_MS) != MOTOR6014_OK) {
+        Error_Handler();
+    }
+    if (Motor6014_PortInit(&motor6014_port[3], &huart3,
+                          MOTOR6014_DEFAULT_TIMEOUT_MS) != MOTOR6014_OK) {
+        Error_Handler();
+    }
+    if (Motor6014_PortInit(&motor6014_port[4], &huart4,
+                          MOTOR6014_DEFAULT_TIMEOUT_MS) != MOTOR6014_OK) {
+        Error_Handler();
+    }
+    if (Motor6014_PortInit(&motor6014_port[5], &huart5,
+                          MOTOR6014_DEFAULT_TIMEOUT_MS) != MOTOR6014_OK) {
+        Error_Handler();
+    }
+}
 
 static uint32_t Lock(void)
 {
