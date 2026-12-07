@@ -5,6 +5,7 @@
 #include <stdint.h>
 
 #include "kinematics.h"
+#include "leg.h"
 #include "motor6014.h"
 #include "vmc.h"
 
@@ -18,6 +19,7 @@ typedef enum {
 } Gait_Direction_t;
 
 typedef struct {
+    uint8_t leg_number;
     UART_HandleTypeDef *uart;
     uint8_t thigh_id;
     uint8_t calf_id;
@@ -38,8 +40,10 @@ typedef struct {
     VMC_ImpedanceConfig_t swing_impedance;
 } Gait_Config_t;
 
-/* Fill config with the default one-leg walking parameters. */
-void Gait_GetDefaultConfig(Gait_Config_t *config);
+/* Fill config with the default walking parameters and the supplied leg's
+ * binding and measured foot position. Refresh the position before calling.
+ * An invalid position leaves the center unset and Gait_Start() rejects it. */
+void Gait_GetDefaultConfig(Gait_Config_t *config, const Leg *binding);
 
 /* Start a configured cycloid gait. Parameters are copied by value. The first
  * valid steps hold center_position until the measured position is within the
@@ -52,7 +56,9 @@ void Gait_Stop(void);
 bool Gait_IsRunning(void);
 
 /* Call periodically from an application/control task. now_ms is HAL_GetTick().
- * Returns true after a valid target has been converted and queued. */
+ * This updates the Cartesian target held by the continuous VMC controller.
+ * Call Control_VMC_TaskStep() in the same control period to calculate and
+ * cache the motor commands. */
 bool Gait_TaskStep(const Motor6014_State_t *motors, uint32_t now_ms);
 
 #ifdef __cplusplus

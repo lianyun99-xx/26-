@@ -27,6 +27,7 @@
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
+#include "leg.h"
 
 /* USER CODE END Includes */
 
@@ -114,6 +115,7 @@ int main(void)
   BMI088_init(); //g_Attitude角度保存地址
   Attitude_Init();
   Motor_Init();
+  Leg_Init();
 	if (NRF24L01_Check_SPI() == 0) {
 		NRF24L01_Init();
 	}

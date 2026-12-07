@@ -5,7 +5,7 @@
 #include <float.h>
 #include <string.h>
 
-static const float hip_angle_offset = 0.45f;
+static const float hip_angle_offset = 0.5f;
 static const float calf_link_angle_offset = 0.14f * (float)M_PI;
 static LegZero_t leg_zeros[MOTOR6014_SLOT_COUNT];
 

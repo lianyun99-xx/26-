@@ -3,21 +3,16 @@
 #include <math.h>
 #include <stddef.h>
 
-#include "usart.h"
+#include "control.h"
 
 static Gait_Config_t gait_config;
 static uint32_t gait_start_ms;
 static uint32_t gait_startup_ms;
-static uint8_t gait_next_motor;
 static bool gait_running;
 static bool gait_motion_started;
-static bool gait_control_started;
-static uint32_t gait_velocity_ms;
-static Position gait_filtered_velocity_error;
 static const float two_pi = 6.28318530717958647692f;
 static const float gait_center_tolerance_m = 0.03f;
 static const float gait_phase_blend_ratio = 0.12f;
-static const uint32_t gait_feedback_timeout_ms = 20U;
 
 typedef struct {
     Position position;
@@ -41,91 +36,17 @@ static bool IsAtCenter(Position position)
             * gait_center_tolerance_m;
 }
 
-static bool FeedbackReady(const Motor6014_State_t *motors, const uint8_t ids[3])
-{
-    if (motors == NULL) {
-        return false;
-    }
-    bool ready = true;
-    uint32_t mask = __get_PRIMASK();
-    __disable_irq();
-    __DMB();
-    uint32_t now_ms = HAL_GetTick();
-    for (size_t i = 0U; i < 3U; ++i) {
-        const volatile Motor6014_Data_t *data = &motors->data[ids[i]];
-        if (!data->valid || data->error != 0U || data->timeout_triggered
-            || (uint32_t)(now_ms - data->last_update_ms)
-                > gait_feedback_timeout_ms) {
-            ready = false;
-            break;
-        }
-    }
-    __DMB();
-    __set_PRIMASK(mask);
-    return ready;
-}
-
-static void SendStopForNextMotor(void)
-{
-    const uint8_t ids[3] = {
-        gait_config.thigh_id, gait_config.calf_id, gait_config.hip_id
-    };
-    uint8_t id = ids[gait_next_motor];
-
-    Motor6014_SetCommand(gait_config.uart, id, MOTOR6014_MODE_STOP,
-        0.0f, 0.0f, 0.0f, 0.0f, 0.0f, false);
-    Motor6014_SendCommand(gait_config.uart, id);
-    gait_next_motor = (uint8_t)((gait_next_motor + 1U) % 3U);
-}
-
-static JointPositions_t LimitJointValues(JointPositions_t values, float limit)
-{
-    float peak = fmaxf(fabsf(values.thigh),
-        fmaxf(fabsf(values.calf), fabsf(values.hip)));
-    if (peak > limit) {
-        float scale = limit / peak;
-        values.thigh *= scale;
-        values.calf *= scale;
-        values.hip *= scale;
-    }
-    return values;
-}
-
 static float SmoothStep01(float value)
 {
     float limited = fminf(1.0f, fmaxf(0.0f, value));
     return limited * limited * (3.0f - 2.0f * limited);
 }
 
-static float LimitRotorVelocity(float velocity)
-{
-    return fminf(200.0f, fmaxf(-200.0f, velocity));
-}
-
-static Position BlendPosition(Position from, Position to, float fraction)
-{
-    float remainder = 1.0f - fraction;
-    return (Position){
-        remainder * from.x + fraction * to.x,
-        remainder * from.y + fraction * to.y,
-        remainder * from.z + fraction * to.z
-    };
-}
-
-static VMC_ImpedanceConfig_t InterpolateImpedance(float swing_blend)
-{
-    const VMC_ImpedanceConfig_t *stance = &gait_config.stance_impedance;
-    const VMC_ImpedanceConfig_t *swing = &gait_config.swing_impedance;
-    return (VMC_ImpedanceConfig_t){
-        .kp = BlendPosition(stance->kp, swing->kp, swing_blend),
-        .kd = BlendPosition(stance->kd, swing->kd, swing_blend),
-        .bias = BlendPosition(stance->bias, swing->bias, swing_blend)
-    };
-}
-
 static bool IsValidConfig(const Gait_Config_t *config)
 {
-    if (config == NULL || config->uart == NULL || config->period_ms == 0U
+    if (config == NULL || config->leg_number == 0U
+        || config->leg_number > LEG_COUNT || config->uart == NULL
+        || config->period_ms == 0U
         || !IsFinitePosition(config->center_position)
         || !isfinite(config->step_length_m) || !isfinite(config->step_height_m)
         || !isfinite(config->duty_cycle) || config->step_length_m < 0.0f
@@ -158,34 +79,36 @@ static bool IsValidConfig(const Gait_Config_t *config)
     return true;
 }
 
-void Gait_GetDefaultConfig(Gait_Config_t *config)
+void Gait_GetDefaultConfig(Gait_Config_t *config, const Leg *binding)
 {
-    if (config == NULL) {
+    if (config == NULL || binding == NULL) {
         return;
     }
     *config = (Gait_Config_t){
-        .uart = &huart3,
-        .thigh_id = 1U,
-        .calf_id = 2U,
-        .hip_id = 3U,
-        .center_position = {0.0f, 0.070f, 0.350f},
+        .leg_number = binding->leg_number,
+        .uart = binding->uart,
+        .thigh_id = binding->thigh_id,
+        .calf_id = binding->calf_id,
+        .hip_id = binding->hip_id,
+        .center_position = binding->position_valid
+            ? binding->position : (Position){NAN, NAN, NAN},
         .period_ms = 1000U,
         .step_length_m = 0.200f,
         .step_height_m = 0.080f,
         .duty_cycle = 0.6f,
         .direction = GAIT_DIRECTION_FORWARD,
-        .kp = 0.2f,
-        .kd = 0.05f,
+        .kp = 0.4f,
+        .kd = 0.1f,
         .vmc_force_scale = 1.0f,
         .max_feedforward_nm = 0.10f,
         .stance_impedance = {
-            .kp = {80.0f, 120.0f, 80.0f},
-            .kd = {4.0f, 6.0f, 4.0f},
+            .kp = {1200.0f, 1800.0f, 1200.0f},
+            .kd = {450.0f, 600.0f, 450.0f},
             .bias = {0.0f, 0.0f, 0.0f}
         },
         .swing_impedance = {
-            .kp = {50.0f, 80.0f, 50.0f},
-            .kd = {3.0f, 4.0f, 3.0f},
+            .kp = {1000.0f, 1500.0f, 1000.0f},
+            .kd = {300.0f, 500.0f, 300.0f},
             .bias = {0.0f, 0.0f, 0.0f}
         },
         .timeout_enable = true
@@ -204,9 +127,7 @@ bool Gait_Start(const Gait_Config_t *config)
     if (gait_startup_ms == 0U) {
         gait_startup_ms = 1U;
     }
-    gait_next_motor = 0U;
     gait_motion_started = false;
-    gait_control_started = false;
     gait_running = true;
     return true;
 }
@@ -289,26 +210,9 @@ bool Gait_TaskStep(const Motor6014_State_t *motors, uint32_t now_ms)
     Position target;
     Position target_velocity;
     Position measured_position;
-    Position measured_velocity;
-    Position force;
-    float jacobian[3][3];
-    float target_jacobian[3][3];
-    JointPositions_t joint;
-    JointPositions_t feedforward_torque;
-    JointPositions_t command_velocity = {0.0f, 0.0f, 0.0f};
+    float unused_jacobian[3][3];
     GaitSample_t sample;
-    VMC_ImpedanceConfig_t impedance;
-    const uint8_t ids[3] = {
-        gait_config.thigh_id, gait_config.calf_id, gait_config.hip_id
-    };
     if (!gait_running || motors == NULL) {
-        return false;
-    }
-
-    if (!FeedbackReady(motors, ids)) {
-        gait_motion_started = false;
-        gait_control_started = false;
-        SendStopForNextMotor();
         return false;
     }
 
@@ -321,100 +225,22 @@ bool Gait_TaskStep(const Motor6014_State_t *motors, uint32_t now_ms)
         };
     target = sample.position;
     target_velocity = sample.velocity;
-    joint = Kinematics_Inverse(
-        target, gait_config.thigh_id, gait_config.calf_id,
-        gait_config.hip_id, motors);
-    if (!isfinite(joint.thigh) || !isfinite(joint.calf)
-        || !isfinite(joint.hip)) {
-        gait_motion_started = false;
-        gait_control_started = false;
-        SendStopForNextMotor();
+    if (!Control_SetFootTarget(gait_config.leg_number,
+            target, target_velocity)) {
         return false;
     }
 
-    if (!Kinematics_CurrentState(
-            gait_config.thigh_id, gait_config.calf_id,
-            gait_config.hip_id, motors, &measured_position,
-            &measured_velocity, jacobian)) {
-        gait_motion_started = false;
-        gait_control_started = false;
-        SendStopForNextMotor();
-        return false;
-    }
-
-    Position velocity_error = {
-        target_velocity.x - measured_velocity.x,
-        target_velocity.y - measured_velocity.y,
-        target_velocity.z - measured_velocity.z
-    };
-    if (!gait_control_started) {
-        gait_filtered_velocity_error = velocity_error;
-    } else {
-        uint32_t elapsed_ms = now_ms - gait_velocity_ms;
-        float dt = (float)elapsed_ms * 0.001f;
-        float alpha = dt > 0.0f && dt <= 0.1f
-            ? dt / (0.01f + dt) : 1.0f;
-        gait_filtered_velocity_error = BlendPosition(
-            gait_filtered_velocity_error, velocity_error, alpha);
-    }
-    gait_velocity_ms = now_ms;
-    gait_control_started = true;
-    measured_velocity = (Position){
-        target_velocity.x - gait_filtered_velocity_error.x,
-        target_velocity.y - gait_filtered_velocity_error.y,
-        target_velocity.z - gait_filtered_velocity_error.z
-    };
-
-    impedance = InterpolateImpedance(sample.swing_blend);
-    if (!VMC_ComputeImpedanceForce(
-            target, measured_position, target_velocity, measured_velocity,
-            &impedance, &force)
-        || !VMC_ForceToRotorTorque(
-            jacobian, force, &feedforward_torque)) {
-        gait_motion_started = false;
-        gait_control_started = false;
-        SendStopForNextMotor();
-        return false;
-    }
-    feedforward_torque.thigh *= gait_config.vmc_force_scale;
-    feedforward_torque.calf *= gait_config.vmc_force_scale;
-    feedforward_torque.hip *= gait_config.vmc_force_scale;
-    feedforward_torque = LimitJointValues(
-        feedforward_torque, gait_config.max_feedforward_nm);
-
-    if (Kinematics_JacobianFromRotorTarget(
-            joint, gait_config.thigh_id, gait_config.calf_id,
-            gait_config.hip_id, motors, target_jacobian)) {
-        if (VMC_FootVelocityToRotorVelocity(
-                target_jacobian, target_velocity, &command_velocity)) {
-            command_velocity.thigh = LimitRotorVelocity(command_velocity.thigh);
-            command_velocity.calf = LimitRotorVelocity(command_velocity.calf);
-            command_velocity.hip = LimitRotorVelocity(command_velocity.hip);
+    if (!gait_motion_started) {
+        if (!Kinematics_CurrentState(
+                gait_config.thigh_id, gait_config.calf_id,
+                gait_config.hip_id, motors, &measured_position,
+                NULL, unused_jacobian)) {
+            return false;
         }
-    }
-
-    Motor6014_SetCommand(gait_config.uart, gait_config.thigh_id,
-        MOTOR6014_MODE_FOC, joint.thigh, command_velocity.thigh,
-        feedforward_torque.thigh,
-        gait_config.kp, gait_config.kd, gait_config.timeout_enable);
-    Motor6014_SetCommand(gait_config.uart, gait_config.calf_id,
-        MOTOR6014_MODE_FOC, joint.calf, command_velocity.calf,
-        feedforward_torque.calf,
-        gait_config.kp, gait_config.kd, gait_config.timeout_enable);
-    Motor6014_SetCommand(gait_config.uart, gait_config.hip_id,
-        MOTOR6014_MODE_FOC, joint.hip, command_velocity.hip,
-        feedforward_torque.hip,
-        gait_config.kp, gait_config.kd, gait_config.timeout_enable);
-
-    /* The 6014 driver permits one transaction per UART. Send one cached
-     * command on each task step, so the three joints are serviced in turn. */
-    Motor6014_SendCommand(gait_config.uart, ids[gait_next_motor]);
-    gait_next_motor = (uint8_t)((gait_next_motor + 1U) % 3U);
-
-    if (!gait_motion_started
-        && IsAtCenter(measured_position)) {
-        gait_start_ms = now_ms;
-        gait_motion_started = true;
+        if (IsAtCenter(measured_position)) {
+            gait_start_ms = now_ms;
+            gait_motion_started = true;
+        }
     }
 
     return true;
